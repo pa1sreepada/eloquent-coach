@@ -41,7 +41,12 @@ export function Issues({ health }: { health: Health }) {
 export default function HealthPanel() {
   const { health, error, refresh } = useHealth(15000);
   const m = health?.memory;
-  const swap = m?.swap_used_gb ?? null;
+  const memNote = m && [
+    `${m.total_gb ?? '—'} GB RAM`,
+    (m.swap_growth_gb ?? 0) >= 1 ? `swapping (+${m.swap_growth_gb} GB in 10 min)` : null,
+    m.top_apps?.length ? `Top: ${m.top_apps.slice(0, 3).map(a => `${a.name} ${a.gb} GB`).join(', ')}` : null,
+    m.backend_gb != null ? `Coach backend ${m.backend_gb} GB` : null,
+  ].filter(Boolean).join(' · ');
   return (
     <div id="settings-health" className="glass-panel" style={{ padding: '2rem', display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -64,9 +69,9 @@ export default function HealthPanel() {
               tone={health.llm_calls.coach.calls && health.llm_calls.coach.failures / health.llm_calls.coach.calls >= 0.3 ? 'problem' : undefined} />
             <Metric label="Summaries, briefs, rephrase" value={calls(health.llm_calls.task)}
               note={health.llm.external ? `External model for post-meeting work${health.llm.external_model ? `: ${health.llm.external_model}` : ''}` : 'Local model'} />
-            <Metric label="Memory" value={m?.pressure ? `${m.pressure[0].toUpperCase()}${m.pressure.slice(1)} pressure` : '—'}
+            <Metric label="Memory" value={m?.free_pct != null ? `${m.free_pct}% free` : m?.pressure ? `${m.pressure[0].toUpperCase()}${m.pressure.slice(1)} pressure` : '—'}
               tone={m?.pressure === 'critical' ? 'problem' : m?.pressure === 'warning' ? 'warning' : m?.pressure ? 'good' : undefined}
-              note={`${m?.total_gb ?? '—'} GB RAM · ${swap ?? '—'} GB swap in use`} />
+              note={memNote || undefined} />
             <Metric label="Speech recognition" value={health.asr.calibrating ? 'Calibrating…' : health.asr.calibrated ? 'Calibrated for this Mac' : 'Not calibrated yet'}
               note={health.asr.live.length ? `Live lag ${health.asr.live.map(l => l.asr_lag_ms == null ? '—' : `${(l.asr_lag_ms / 1000).toFixed(1)} s`).join(', ')}` : 'On-device (Parakeet)'} />
             <Metric label="Data at rest" value={health.security.encryption ? 'Encrypted' : 'Unknown'} tone={health.security.encryption ? 'good' : 'warning'}

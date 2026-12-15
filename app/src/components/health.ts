@@ -10,7 +10,10 @@ export interface Health {
   uptime_s: number;
   llm: { url: string; reachable: boolean; message: string; probe_ms: number | null; model: string; thinking: boolean; external: boolean; external_model: string | null };
   llm_calls: { coach: CallStats; task: CallStats; live_timeout_s: number };
-  memory: { total_gb: number | null; swap_used_gb: number | null; pressure: 'normal' | 'warning' | 'critical' | null };
+  memory: {
+    total_gb: number | null; free_pct: number | null; pressure: 'normal' | 'warning' | 'critical' | null;
+    swap_used_gb: number | null; swap_growth_gb: number | null; top_apps: { name: string; gb: number }[]; backend_gb: number | null;
+  };
   asr: { ready: boolean | null; calibrated: boolean; calibrating: boolean; live: { meeting_id: number; asr_lag_ms: number | null; coach: string | null }[] };
   security: { encryption: string | null };
   setup: SetupStep[];

@@ -23,6 +23,21 @@ from database import Base, Commitment, Meeting, Stakeholder, Transcript
 # ---------------------------------------------------------------- perf
 assert perf.parse_swapusage("total = 20480.00M  used = 19456.50M  free = 1023.50M  (encrypted)") == 19.0
 assert perf.parse_swapusage("total = 0.00M  used = 0.00M  free = 0.00M") == 0.0 and perf.parse_swapusage("") is None
+# The kernel's "warn" flag alone (common with plenty free) isn't low memory; free % decides.
+assert perf.classify(42, "2") == "normal" and perf.classify(12, "1") == "warning"
+assert perf.classify(5, "1") == "critical" and perf.classify(40, "4") == "critical" and perf.classify(None, "2") == "normal"
+assert perf.swap_growth([(0, 9.0)], 10) is None
+assert perf.swap_growth([(0, 2.0), (300, 9.0), (500, 9.5)], 600) == 7.5
+assert perf.swap_growth([(0, 2.0), (700, 9.0), (900, 9.0)], 1000) == 0.0   # old growth outside the window
+ps_out = """  101 4194304 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+  102 2097152 /Applications/Google Chrome.app/Contents/Frameworks/X.framework/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)
+  103 15728640 /Applications/LM Studio.app/Contents/MacOS/LM Studio
+  555 1048576 /Users/me/eloquent/backend/venv/bin/python3.13
+  bad line
+"""
+top, own = perf.parse_ps(ps_out, 555)
+assert top[0] == {"name": "LM Studio", "gb": 15.0} and top[1] == {"name": "Google Chrome", "gb": 6.0}, top
+assert own == 1.0 and top[2]["name"] == "Eloquent Coach (backend)"
 
 
 async def timed():
@@ -46,15 +61,27 @@ perf.reset()
 # ---------------------------------------------------------------- assess
 ok_llm = {"reachable": True, "message": ""}
 idle = {"calls": 0, "failures": 0, "p50_s": None, "p90_s": None}
-mem_ok = {"pressure": "normal", "swap_used_gb": 0.5}
+mem_ok = {"pressure": "normal", "free_pct": 45, "swap_used_gb": 0.5}
 assert health.assess(ok_llm, idle, idle, mem_ok, None) == ("good", [])
 status, issues = health.assess({"reachable": False, "message": "refused"}, idle, idle, mem_ok, None)
 assert status == "problem" and "LM Studio" in issues[0]["fix"]
-# The 25-minute meeting with one card: slow calls timing out under 19 GB swap.
-status, issues = health.assess(ok_llm, {"calls": 6, "failures": 5, "p50_s": 18, "p90_s": 19}, {"calls": 2, "failures": 0, "p50_s": 70, "p90_s": 80},
-                               {"pressure": "warning", "swap_used_gb": 19.0}, 3200)
+# Leftover swap with plenty free (macOS keeps it around for hours) is not an alert.
+assert health.assess(ok_llm, idle, idle, {"pressure": "normal", "free_pct": 41, "swap_used_gb": 9.0, "swap_growth_gb": 0.0}, None) == ("good", [])
+# Swap actively growing is, and the fix names the app actually holding the memory.
+status, issues = health.assess(ok_llm, idle, idle, {"pressure": "normal", "free_pct": 20, "swap_used_gb": 9.0, "swap_growth_gb": 3.0,
+                                                     "top_apps": [{"name": "Google Chrome", "gb": 7.2}]}, None)
+assert status == "warning" and "3 GB to swap" in issues[0]["detail"] and "Google Chrome 7 GB" in issues[0]["detail"]
+assert "Google Chrome" in issues[0]["fix"], issues
+# The 25-minute meeting with one card: slow calls timing out while a big local model starves the Mac.
+lm = {"pressure": "critical", "free_pct": 5, "swap_used_gb": 19.0, "swap_growth_gb": 4.0,
+      "top_apps": [{"name": "LM Studio", "gb": 18.4}, {"name": "Google Chrome", "gb": 5.1}], "backend_gb": 2.1}
+status, issues = health.assess(ok_llm, {"calls": 6, "failures": 5, "p50_s": 18, "p90_s": 19}, {"calls": 2, "failures": 0, "p50_s": 70, "p90_s": 80}, lm, 3200)
 titles = [i["title"] for i in issues]
 assert status == "problem" and any("5 of the last 6" in t for t in titles) and any("very low on memory" in t for t in titles), titles
+mem_issue = next(i for i in issues if "very low" in i["title"])
+assert "5% of memory free" in mem_issue["detail"] and "LM Studio 18 GB" in mem_issue["detail"] and "smaller model" in mem_issue["fix"]
+assert not any("backend is using" in t for t in titles)
+assert any("backend is using 7 GB" in i["title"] for i in health.assess(ok_llm, idle, idle, dict(mem_ok, backend_gb=7.0), None)[1])
 assert any("Summaries" in t for t in titles) and any("lagging" in t for t in titles)
 assert health.assess(ok_llm, {"calls": 4, "failures": 0, "p50_s": 10, "p90_s": 15}, idle, mem_ok, None)[0] == "warning"
 

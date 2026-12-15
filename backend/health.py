@@ -21,7 +21,9 @@ router = APIRouter()
 
 LIVE_TIMEOUT_S = 20.0          # OpenAICompatClient default: slower live cards are dropped
 SLOW_TASK_S = 45.0
-SWAP_WARN_GB = 4.0
+SWAP_GROWTH_WARN_GB = 1.0   # swap growing this much in 10 min = actively swapping now
+BACKEND_WARN_GB = 6.0
+LLM_APPS = ("LM Studio", "ollama", "Ollama", "llama-server", "lms")
 _STARTED = time.time()
 
 
@@ -45,6 +47,26 @@ async def _probe_llm(url: str, allow_remote: bool) -> dict:
     return out
 
 
+def _free(memory: dict) -> str:
+    return f"{memory['free_pct']}% of memory free. " if memory.get("free_pct") is not None else ""
+
+
+def memory_hogs(memory: dict) -> str:
+    apps = [a for a in memory.get("top_apps") or [] if a["gb"] >= 1][:3]
+    return ("Biggest users: " + ", ".join(f"{a['name']} {a['gb']:.0f} GB" for a in apps) + ".") if apps else ""
+
+
+def memory_fix(memory: dict) -> str:
+    """Point at the actual culprit: a big local model gets a different fix than a browser."""
+    top = (memory.get("top_apps") or [{}])[0]
+    if any(n.lower() in (top.get("name") or "").lower() for n in LLM_APPS):
+        return (f"{top['name']} is the biggest user. Load a smaller model (a 4B–8B instruct model is plenty for live cards), "
+                "unload other models, or use an external model for post-meeting work (Settings → External LLM).")
+    if top.get("name"):
+        return f"Quit or trim {top['name']} (and unused browser tabs) before an important meeting."
+    return "Quit unused apps and browser tabs, or unload other models in LM Studio."
+
+
 def assess(llm: dict, coach: dict, task: dict, memory: dict, asr_lag_ms: float | None) -> tuple[str, list[dict]]:
     """Overall status ("good" | "warning" | "problem") and plain-language findings with a fix for each."""
     issues: list[dict] = []
@@ -66,15 +88,22 @@ def assess(llm: dict, coach: dict, task: dict, memory: dict, asr_lag_ms: float |
         issues.append({"level": "warning", "title": f"Summaries and briefs are slow ({task['p50_s']:.0f} s typical)",
                        "detail": "Usually memory pressure or a model that's too large for this Mac.",
                        "fix": "Free memory, or use an external model for post-meeting work (Settings → External LLM)."})
-    if memory.get("pressure") == "critical" or (memory.get("swap_used_gb") or 0) >= SWAP_WARN_GB * 2:
+    pressure = memory.get("pressure")
+    growth = memory.get("swap_growth_gb") or 0
+    hogs = memory_hogs(memory)
+    if pressure == "critical":
         issues.append({"level": "problem", "title": "This Mac is very low on memory",
-                       "detail": f"Memory pressure {memory.get('pressure') or 'high'}, {memory.get('swap_used_gb') or 0:.0f} GB swap in use. "
-                                 "The LLM and speech recognition slow down sharply.",
-                       "fix": "Quit unused apps and browser tabs, or unload other models in LM Studio."})
-    elif memory.get("pressure") == "warning" or (memory.get("swap_used_gb") or 0) >= SWAP_WARN_GB:
+                       "detail": f"{_free(memory)}{hogs} The LLM and speech recognition slow down sharply.",
+                       "fix": memory_fix(memory)})
+    elif pressure == "warning" or growth >= SWAP_GROWTH_WARN_GB:
+        swapping = f"macOS moved {growth:.0f} GB to swap in the last 10 minutes. " if growth >= SWAP_GROWTH_WARN_GB else ""
         issues.append({"level": "warning", "title": "Memory is getting tight",
-                       "detail": f"{memory.get('swap_used_gb') or 0:.0f} GB swap in use.",
-                       "fix": "Close apps you don't need before an important meeting."})
+                       "detail": f"{_free(memory)}{swapping}{hogs}".strip(),
+                       "fix": memory_fix(memory)})
+    if (memory.get("backend_gb") or 0) >= BACKEND_WARN_GB:
+        issues.append({"level": "warning", "title": f"Eloquent Coach's backend is using {memory['backend_gb']:.0f} GB",
+                       "detail": "That's well above normal (about 1–3 GB with speech models loaded).",
+                       "fix": "Quit and reopen Eloquent Coach between meetings; if it keeps growing, please report it."})
     if asr_lag_ms and asr_lag_ms > 2500:
         issues.append({"level": "warning", "title": f"Speech recognition is lagging ({asr_lag_ms / 1000:.1f} s)",
                        "detail": "The app lowers ASR quality automatically to keep up.",
