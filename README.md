@@ -60,6 +60,7 @@ No audio, transcripts, or prompts leave your computer unless you point it at a r
 
 The detailed design, benchmarks and rationale live in [`docs/refactor/REFACTOR_PLAN.md`](docs/refactor/REFACTOR_PLAN.md).
 
+[![Architecture diagram of pa1sreepada/eloquent-coach](https://gitdiagram.com/pa1sreepada/eloquent-coach/diagram.png)](https://gitdiagram.com/pa1sreepada/eloquent-coach?utm_source=readme&utm_medium=picture)
 ---
 
 ## Requirements
